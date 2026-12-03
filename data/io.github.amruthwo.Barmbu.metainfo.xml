@@ -28,6 +28,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.1" date="2026-12-03">
+      <description><p>Fixes flickering in Bambu Studio, especially the Device tab camera view.</p></description>
+    </release>
     <release version="0.2.0" date="2026-11-25">
       <description><p>Works on more ARM64 computers: automatic FEX set-up on Fedora, Ubuntu and (experimentally) Debian / Raspberry Pi OS; one-click 4K-page kernel switch on Raspberry Pi 5; library add-on from Ubuntu packages on any distro; certificate paths that follow the system.</p></description>
     </release>

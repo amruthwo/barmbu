@@ -58,7 +58,7 @@ import x86_overlay  # noqa: E402
 import deb_addon  # noqa: E402
 import emulator_setup as es  # noqa: E402
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 # --------------------------------------------------------------------------- #
 #  Constants -- Bambu's real endpoints, from the public BambuStudio source
