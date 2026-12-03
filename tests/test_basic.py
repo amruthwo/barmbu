@@ -344,6 +344,35 @@ class DebAddonTests(unittest.TestCase):
             self.assertEqual((root / "usr/lib/old.so").read_text(), "old")
 
 
+class LauncherRefreshTests(unittest.TestCase):
+    def test_launcher_disables_xim(self):
+        cmd = m.launch_command(LauncherTests._emu(self, 16384), Path("/x/AppRun"), None)
+        self.assertIn("GTK_IM_MODULE=gtk-im-context-simple", cmd)
+
+    def test_outdated_launcher_is_rewritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            saved = {k: getattr(m, k) for k in
+                     ("LAUNCHER", "APP_DATA", "load_state", "emulator_status",
+                      "open_rootfs", "is_arm64")}
+            try:
+                app = Path(d) / "AppRun"
+                app.write_text("")
+                m.APP_DATA = Path(d)
+                m.LAUNCHER = Path(d) / "launch.sh"
+                m.LAUNCHER.write_text("#!/bin/sh\nexec old\n")
+                m.load_state = lambda: {"apprun": str(app)}
+                m.emulator_status = lambda: LauncherTests._emu(self, 16384)
+                m.open_rootfs = lambda emu: None
+                m.is_arm64 = lambda: True
+                self.assertTrue(m.refresh_launcher())
+                text = m.LAUNCHER.read_text()
+                self.assertIn(f"launcher-format {m.LAUNCHER_FORMAT}", text)
+                self.assertIn("GTK_IM_MODULE", text)
+                self.assertFalse(m.refresh_launcher())      # already current
+            finally:
+                for k, v in saved.items():
+                    setattr(m, k, v)
+
 class CliTests(unittest.TestCase):
     def test_parser(self):
         p = m.build_parser()

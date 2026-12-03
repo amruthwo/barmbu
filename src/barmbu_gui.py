@@ -170,6 +170,7 @@ class Window(Adw.ApplicationWindow):
     def refresh(self) -> None:
         def work():
             try:
+                core.refresh_launcher()
                 st = core.status_dict()
             except Exception as exc:  # show anything unexpected, don't crash
                 st = {"error": str(exc)}

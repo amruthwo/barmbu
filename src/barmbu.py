@@ -92,7 +92,14 @@ SYSTEM_FEX_OVERLAY_DIR = Path("/usr/share/fex-emu/overlays")
 # Environment for the emulated Studio.
 #  * GDK_BACKEND=x11: muvm forwards X11 windows
 #  * WEBKIT_DISABLE_DMABUF_RENDERER: avoids blank web pages on virtual GPUs
-STUDIO_ENV = {"GDK_BACKEND": "x11", "WEBKIT_DISABLE_DMABUF_RENDERER": "1"}
+#  * GTK_IM_MODULE: GTK otherwise picks the XIM input method inside the VM,
+#    which makes the window (worst: the Device tab camera view) flicker
+STUDIO_ENV = {"GDK_BACKEND": "x11", "WEBKIT_DISABLE_DMABUF_RENDERER": "1",
+              "GTK_IM_MODULE": "gtk-im-context-simple"}
+
+# Bump when STUDIO_ENV or the launch command changes: existing launchers
+# (written at set-up time) are then rewritten automatically.
+LAUNCHER_FORMAT = 2
 
 # (bundle, cert dir) per distro family.  The AppImage is built on Ubuntu and
 # looks in Ubuntu's place; other root filesystems keep them elsewhere.
@@ -896,9 +903,31 @@ def write_launcher(cmd: list[str]) -> Path:
     LAUNCHER.write_text(
         "#!/usr/bin/env bash\n"
         f"# Starts the x86_64 Bambu Studio under emulation (barmbu {__version__}).\n"
+        f"# launcher-format {LAUNCHER_FORMAT}\n"
         f"exec {' '.join(shlex.quote(c) for c in cmd)} \"$@\"\n")
     os.chmod(LAUNCHER, 0o755)
     return LAUNCHER
+
+
+def refresh_launcher() -> bool:
+    """Rewrite an outdated launcher so fixes reach existing set-ups.
+
+    Best effort and quiet: never gets in the way of whatever command ran."""
+    try:
+        if not LAUNCHER.is_file() or \
+                f"launcher-format {LAUNCHER_FORMAT}" in LAUNCHER.read_text():
+            return False
+        state = load_state()
+        apprun = Path(state.get("apprun", ""))
+        if not is_arm64() or not apprun.is_file():
+            return False
+        emu = emulator_status()
+        overlay = OVERLAY_IMAGE if (emu.use_muvm and OVERLAY_IMAGE.is_file()) else None
+        env = STUDIO_ENV | ca_env(open_rootfs(emu))
+        write_launcher(launch_command(emu, apprun, overlay, env))
+        return True
+    except Exception:  # noqa: BLE001 - a refresh must never break a command
+        return False
 
 
 def write_desktop_entry(apprun: Path) -> Path:
@@ -1342,6 +1371,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         migrate_old_name()
+        if refresh_launcher():
+            info("Updated the Bambu Studio launcher with the latest fixes")
         return args.func(args)
     except ToolError as exc:
         err(str(exc))
