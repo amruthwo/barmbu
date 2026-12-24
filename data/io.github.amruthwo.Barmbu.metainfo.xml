@@ -28,6 +28,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.4" date="2026-12-24">
+      <description><p>LAN-only printers are now discovered automatically: the emulator's virtual machine receives the printers' network announcements, so Studio lists them and you only enter the access code.</p></description>
+    </release>
     <release version="0.2.3" date="2026-12-24">
       <description><p>The Device tab's Control, AMS and Load/Unload panels now load instantly and the Control panel no longer disappears after switching tabs. New "Text size in Bambu Studio" setting (Automatic, Compact, Medium, Large). The plugin's real version is shown.</p></description>
     </release>
