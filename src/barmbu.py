@@ -109,7 +109,13 @@ STUDIO_ENV = {"GDK_BACKEND": "x11", "WEBKIT_DISABLE_DMABUF_RENDERER": "1",
 
 # Bump when STUDIO_ENV or the launch command changes: existing launchers
 # (written at set-up time) are then rewritten automatically.
-LAUNCHER_FORMAT = 4
+LAUNCHER_FORMAT = 5
+
+# Bambu printers announce themselves (name, model, IP) with UDP broadcasts to
+# this port.  muvm's network (passt) doesn't pass broadcasts into the VM, so
+# Studio couldn't discover printers in LAN mode; publishing the port forwards
+# them.  If the port is busy on the host, passt starts anyway (verified).
+BAMBU_DISCOVERY_PORT = 2021
 
 # (bundle, cert dir) per distro family.  The AppImage is built on Ubuntu and
 # looks in Ubuntu's place; other root filesystems keep them elsewhere.
@@ -960,7 +966,7 @@ def launch_command(emu: Emulator, apprun: Path, overlay: Optional[Path],
     """The command that starts the x86_64 Studio."""
     env = STUDIO_ENV if env is None else env
     if emu.use_muvm:
-        cmd = ["muvm"]
+        cmd = ["muvm", "-p", f"{BAMBU_DISCOVERY_PORT}/udp"]
         if overlay and emu.base_image:
             # Passing -f replaces muvm's defaults, so list base + overlays.
             cmd += ["-f", emu.base_image]

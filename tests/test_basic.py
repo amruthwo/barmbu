@@ -394,6 +394,13 @@ class LauncherRefreshTests(unittest.TestCase):
         with self.assertRaises(m.ToolError):
             m.set_text_size("huge")
 
+    def test_vm_receives_printer_discovery(self):
+        cmd = m.launch_command(LauncherTests._emu(self, 16384), Path("/x/AppRun"), None)
+        self.assertEqual(cmd[:3], ["muvm", "-p", "2021/udp"])
+        e = LauncherTests._emu(self, 4096)
+        e.muvm = None                  # FEX directly: already on the host network
+        self.assertNotIn("2021/udp", m.launch_command(e, Path("/x/AppRun"), None))
+
     def test_launcher_uses_native_device_panels(self):
         cmd = m.launch_command(LauncherTests._emu(self, 16384), Path("/x/AppRun"), None)
         for k in ("STUDIO_CONTROL_PANEL_WX_VERSION", "STUDIO_AMS_CONTROL_WX_VERSION",

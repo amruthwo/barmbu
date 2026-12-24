@@ -133,6 +133,21 @@ Reports from other machines are very welcome: please
 3. Later, **Check for Updates** fetches a newer Bambu Studio and matching
    plugin when Bambu releases one.
 4. The ⋮ menu has **Remove Everything…** (your settings are kept).
+5. **Appearance → Text size in Bambu Studio** makes Studio's text bigger or
+   smaller. It applies the next time Studio opens.
+
+### LAN-only mode
+
+LAN-only printers work too: Studio talks to the printer directly over your
+network. In Studio's **Device** tab, add the printer: it should appear in the
+list by itself, and you enter its **access code** (shown on the printer's
+screen) to connect. If it doesn't appear, add it by **IP address** and access
+code instead; both are on the printer's screen.
+
+Under muvm, BARMbu forwards the printer's discovery announcements (UDP port
+2021) into the emulator's virtual machine, which otherwise doesn't receive
+network broadcasts. Status, the camera and sending prints use direct
+connections and work either way.
 
 ---
 
@@ -152,6 +167,7 @@ barmbu status --json              # machine-readable status
 barmbu uninstall [--all]          # remove (--all: also the x86 Studio)
 barmbu check-update               # newer version of this tool on GitHub?
 barmbu self-update                # download + install it (right package type)
+barmbu text-size [auto|compact|medium|large]  # Studio's text size
 ```
 
 Options for `install`: `--appimage FILE` (use an AppImage you already have),
@@ -217,7 +233,9 @@ Checked on an M1 MacBook Air running Fedora Asahi 45:
 * the x86 Studio (02.09.02.62) starts under muvm + FEX with the library
   add-on, and all 165 of its libraries resolve;
 * Bambu's server hands out the plugin without a login, and with the plugin
-  in place Studio starts the plugin's own network log and certificate store.
+  in place Studio starts the plugin's own network log and certificate store;
+* with a P1S, cloud mode and LAN-only mode both work: finding the printer,
+  status, camera and sending prints.
 
 Heads-Up: On my P1S, video playback was never really smooth, and under emulation
 the playback is less than perfect.  I would say it's functional, but momentary
