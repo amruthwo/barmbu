@@ -2,6 +2,7 @@
 """Offline regression tests for barmbu (stdlib unittest only)."""
 
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -349,6 +350,46 @@ class LauncherRefreshTests(unittest.TestCase):
         cmd = m.launch_command(LauncherTests._emu(self, 16384), Path("/x/AppRun"), None)
         self.assertIn("GTK_IM_MODULE=gtk-im-context-simple", cmd)
 
+    def _dpi_scale(self, emu_pages, xft_dpi, preset=None):
+        """Run the launcher's DPI fix with a fake xrdb and command; return
+        the GDK_DPI_SCALE the emulated Studio would get (or '')."""
+        with tempfile.TemporaryDirectory() as d:
+            saved = (m.LAUNCHER, m.APP_DATA)
+            try:
+                m.APP_DATA = Path(d)
+                m.LAUNCHER = Path(d) / "launch.sh"
+                bindir = Path(d) / "bin"
+                bindir.mkdir()
+                fakes = {"xrdb": f"echo 'Xft.dpi:\t{xft_dpi}'" if xft_dpi else "true",
+                         "muvm": 'for a; do case $a in GDK_DPI_SCALE=*) echo "${a#*=}";; esac; done',
+                         "env": 'echo "$GDK_DPI_SCALE"'}
+                for name, body in fakes.items():
+                    (bindir / name).write_text(f"#!/bin/sh\n{body}\n")
+                    (bindir / name).chmod(0o755)
+                m.write_launcher(m.launch_command(
+                    LauncherTests._emu(self, emu_pages), Path("/x/AppRun"), None))
+                envv = {"PATH": f"{bindir}:/usr/bin:/bin"}
+                if preset:
+                    envv["GDK_DPI_SCALE"] = preset
+                out = subprocess.run(["bash", str(m.LAUNCHER)], env=envv,
+                                     capture_output=True, text=True, check=True)
+                return out.stdout.strip()
+            finally:
+                m.LAUNCHER, m.APP_DATA = saved
+
+    def test_fractional_scale_shrinks_text_in_vm(self):
+        self.assertEqual(self._dpi_scale(16384, 144), "0.6667")
+
+    def test_fractional_scale_without_vm(self):
+        self.assertEqual(self._dpi_scale(4096, 120), "0.8000")
+
+    def test_whole_number_scale_left_alone(self):
+        for dpi in (96, 192, None):
+            self.assertEqual(self._dpi_scale(16384, dpi), "")
+
+    def test_user_dpi_scale_wins(self):
+        self.assertEqual(self._dpi_scale(16384, 144, preset="0.9"), "0.9")
+
     def test_outdated_launcher_is_rewritten(self):
         with tempfile.TemporaryDirectory() as d:
             saved = {k: getattr(m, k) for k in
@@ -380,6 +421,51 @@ class CliTests(unittest.TestCase):
         a = p.parse_args(["install", "--download-studio", "--update"])
         self.assertTrue(a.download_studio and a.update)
         self.assertTrue(p.parse_args(["uninstall", "--all"]).all)
+
+
+class StudioUpdateTests(unittest.TestCase):
+    def test_prefers_ubuntu_24_whatever_the_spelling(self):
+        for names in (
+                ["BambuStudio_ubuntu22.04-v02.09.02.65.AppImage",
+                 "BambuStudio_ubuntu24.04-v02.09.02.65.AppImage"],
+                ["Bambu_Studio_ubu22-v02.09.02.62.AppImage",
+                 "Bambu_Studio_ubu24-v02.09.02.62.AppImage"],
+                ["Bambu_Studio_ubuntu-22-v1.AppImage",
+                 "Bambu_Studio_ubuntu-24-v1.AppImage"]):
+            picked = m.pick_appimage([(n, "u") for n in names])
+            self.assertEqual(picked[0], names[1])
+
+    def test_failed_update_keeps_the_working_studio(self):
+        with tempfile.TemporaryDirectory() as d:
+            saved = {k: getattr(m, k) for k in
+                     ("STUDIO_DIR", "emulator_status", "ensure_appimage",
+                      "_finish_arm64")}
+            try:
+                m.STUDIO_DIR = Path(d)
+                old = Path(d) / "BambuStudio_ubu24-v02.09.02.62.extracted/squashfs-root"
+                old.mkdir(parents=True)
+                (old / "AppRun").write_text("")
+                new = Path(d) / "BambuStudio_ubuntu24.04-v02.09.02.65.AppImage"
+                m.emulator_status = lambda: LauncherTests._emu(self, 16384)
+                m.ensure_appimage = lambda *a: (new.write_text("x"), new)[1]
+
+                def boom(*a):
+                    raise m.ToolError("dnf could not download the packages")
+                m._finish_arm64 = boom
+                args = type("A", (), {"appimage": None, "download_studio": False,
+                                      "update": True})()
+                with self.assertRaises(m.ToolError):
+                    m._install_arm64(args, {})
+                self.assertTrue((old / "AppRun").is_file())
+                self.assertFalse(new.exists())
+
+                m._finish_arm64 = lambda *a: None          # now it succeeds
+                m._install_arm64(args, {})
+                self.assertFalse(old.exists())
+                self.assertEqual([p.name for p in m.managed_studios()], [new.name])
+            finally:
+                for k, v in saved.items():
+                    setattr(m, k, v)
 
 
 if __name__ == "__main__":

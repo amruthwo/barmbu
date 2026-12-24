@@ -58,7 +58,7 @@ import x86_overlay  # noqa: E402
 import deb_addon  # noqa: E402
 import emulator_setup as es  # noqa: E402
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 # --------------------------------------------------------------------------- #
 #  Constants -- Bambu's real endpoints, from the public BambuStudio source
@@ -74,8 +74,11 @@ RESOURCE_PATH = "v1/iot-service/api/slicer/resource"
 GITHUB_RELEASES_LATEST = (
     "https://api.github.com/repos/bambulab/BambuStudio/releases/latest"
 )
-# Preferred x86_64 AppImage flavours, best first.
-APPIMAGE_PREFERENCE = ("fedora", "ubu24", "ubuntu-24", "ubu22", "ubuntu-22")
+# Preferred x86_64 AppImage flavours, best first.  Bambu's spelling changes
+# between releases ("ubu24", "ubuntu-24", "ubuntu24.04"), hence patterns.
+# The Ubuntu 24.04 build is the one whose libraries current distros carry
+# (the 22.04 one wants e.g. libtiff.so.5, which Fedora no longer ships).
+APPIMAGE_PREFERENCE = (r"fedora", r"ubu(?:ntu)?[-_.]?24", r"ubu(?:ntu)?[-_.]?22")
 
 # This tool's own GitHub repository ("owner/name"), used to check for new
 # releases of the tool itself. Leave the placeholder to disable the check.
@@ -99,7 +102,21 @@ STUDIO_ENV = {"GDK_BACKEND": "x11", "WEBKIT_DISABLE_DMABUF_RENDERER": "1",
 
 # Bump when STUDIO_ENV or the launch command changes: existing launchers
 # (written at set-up time) are then rewritten automatically.
-LAUNCHER_FORMAT = 2
+LAUNCHER_FORMAT = 3
+
+# Fractional desktop scaling (e.g. KDE at 150% tells X11 apps Xft.dpi=144):
+# GTK sizes Studio's text for that DPI but Studio lays out its panels at a
+# whole-number scale (1x), so labels overflow and parts of the Device tab's
+# Control panel are not drawn.  The launcher shrinks text back to match the
+# layout (GDK_DPI_SCALE = 96 / dpi) every time it starts, so it follows the
+# current display settings.  A GDK_DPI_SCALE already set by the user wins.
+DPI_FIX = r'''if [ -z "${GDK_DPI_SCALE:-}" ] && command -v xrdb >/dev/null 2>&1; then
+    dpi=$(xrdb -query 2>/dev/null | awk '/^Xft\.dpi:/ {print int($2); exit}')
+    if [ -n "$dpi" ] && [ "$dpi" -gt 96 ] && [ "$dpi" -lt 192 ]; then
+        export GDK_DPI_SCALE=$(awk -v d="$dpi" 'BEGIN {printf "%.4f", 96 / d}')
+    fi
+fi
+'''
 
 # (bundle, cert dir) per distro family.  The AppImage is built on Ubuntu and
 # looks in Ubuntu's place; other root filesystems keep them elsewhere.
@@ -398,7 +415,10 @@ def managed_studios() -> list[Path]:
     names |= {d.name[:-len(".extracted")] + ".AppImage"
               for d in STUDIO_DIR.glob("*.extracted")
               if (d / "squashfs-root" / "AppRun").is_file()}
-    return [STUDIO_DIR / n for n in sorted(names)]
+    def key(n: str):
+        v = _version_from_name(n)
+        return (_version_tuple(v) if v else (), n)
+    return [STUDIO_DIR / n for n in sorted(names, key=key)]
 
 
 def detect_studio() -> list[StudioInstall]:
@@ -648,9 +668,13 @@ def latest_appimage() -> Optional[tuple[str, str]]:
     assets = [(a.get("name", ""), a.get("browser_download_url", ""))
               for a in rel.get("assets", [])
               if a.get("name", "").lower().endswith(".appimage")]
+    return pick_appimage(assets)
+
+
+def pick_appimage(assets: list[tuple[str, str]]) -> Optional[tuple[str, str]]:
     for flavour in APPIMAGE_PREFERENCE:
         for name, url in assets:
-            if flavour in name.lower():
+            if re.search(flavour, name.lower()):
                 return name, url
     return assets[0] if assets else None
 
@@ -814,11 +838,22 @@ def ensure_appimage(explicit: Optional[str], allow_download: bool,
     dest = http_download(url, STUDIO_DIR / name, "Bambu Studio (x86_64 copy)")
     os.chmod(dest, 0o755)
     ok(f"Downloaded {name}")
-    for old in managed:                      # tidy up the previous version
-        if old != dest:
-            shutil.rmtree(extracted_dir(old), ignore_errors=True)
-            old.unlink(missing_ok=True)
+    # The previous version is removed only once the install has finished
+    # (remove_old_studios), so a failed update leaves it working.
     return dest
+
+
+def remove_studio(img: Path) -> None:
+    if img.parent == STUDIO_DIR:
+        shutil.rmtree(extracted_dir(img), ignore_errors=True)
+        img.unlink(missing_ok=True)
+
+
+def remove_old_studios(keep: Path) -> None:
+    """Delete managed Studio versions other than ``keep``."""
+    for old in managed_studios():
+        if old.name != keep.name:
+            remove_studio(old)
 
 
 def studio_elf_files(apprun: Path) -> tuple[list[Path], set[str]]:
@@ -899,12 +934,18 @@ def launch_command(emu: Emulator, apprun: Path, overlay: Optional[Path],
 
 def write_launcher(cmd: list[str]) -> Path:
     import shlex
+    words = [shlex.quote(c) for c in cmd]
+    if cmd and cmd[0] == "muvm" and "--" in cmd:
+        # The VM doesn't inherit our environment: pass the DPI fix along.
+        words.insert(cmd.index("--"),
+                     '${GDK_DPI_SCALE:+-e "GDK_DPI_SCALE=$GDK_DPI_SCALE"}')
     APP_DATA.mkdir(parents=True, exist_ok=True)
     LAUNCHER.write_text(
         "#!/usr/bin/env bash\n"
         f"# Starts the x86_64 Bambu Studio under emulation (barmbu {__version__}).\n"
         f"# launcher-format {LAUNCHER_FORMAT}\n"
-        f"exec {' '.join(shlex.quote(c) for c in cmd)} \"$@\"\n")
+        f"{DPI_FIX}"
+        f"exec {' '.join(words)} \"$@\"\n")
     os.chmod(LAUNCHER, 0o755)
     return LAUNCHER
 
@@ -1094,11 +1135,23 @@ def _install_arm64(args, state: dict) -> None:
     ok("FEX" + (" + muvm" if emu.needs_muvm else "") + " ready")
 
     step(2, total, "Getting the x86_64 Bambu Studio")
+    before = {p.name for p in managed_studios()}
     img = ensure_appimage(args.appimage, args.download_studio or args.update,
                           args.update)
     if img is None:
         raise ToolError("No x86_64 Bambu Studio found. Run again with "
                         "--download-studio, or pass --appimage FILE")
+    try:
+        _finish_arm64(args, state, emu, img, total)
+    except BaseException:
+        if img.name not in before:       # don't leave a half-installed copy
+            remove_studio(img)
+        raise
+    if img.parent == STUDIO_DIR:
+        remove_old_studios(keep=img)     # only now that the new one works
+
+
+def _finish_arm64(args, state: dict, emu: "Emulator", img: Path, total: int) -> None:
     apprun = extract_appimage(img)
     if img.parent == STUDIO_DIR and img.is_file():
         img.unlink()                     # unpacked copy is all we need; saves ~180 MB
@@ -1161,13 +1214,16 @@ def _install_x86(args, state: dict) -> None:
 def cmd_install(args) -> int:
     state = load_state()
     state["arch"] = host_arch()
+    original = json.loads(json.dumps(state))
     try:
         if is_arm64():
             _install_arm64(args, state)
         else:
             _install_x86(args, state)
-    finally:
-        save_state(state)
+    except BaseException:
+        save_state(original)     # keep pointing at the set-up that still works
+        raise
+    save_state(state)
     ok("All set. Open 'Bambu Studio (x86, with network plugin)' from your app menu."
        if is_arm64() else "All set. Start Bambu Studio as usual.")
     return 0
