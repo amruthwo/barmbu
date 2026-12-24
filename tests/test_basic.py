@@ -350,14 +350,17 @@ class LauncherRefreshTests(unittest.TestCase):
         cmd = m.launch_command(LauncherTests._emu(self, 16384), Path("/x/AppRun"), None)
         self.assertIn("GTK_IM_MODULE=gtk-im-context-simple", cmd)
 
-    def _dpi_scale(self, emu_pages, xft_dpi, preset=None):
+    def _dpi_scale(self, emu_pages, xft_dpi, preset=None, size=None):
         """Run the launcher's DPI fix with a fake xrdb and command; return
         the GDK_DPI_SCALE the emulated Studio would get (or '')."""
         with tempfile.TemporaryDirectory() as d:
-            saved = (m.LAUNCHER, m.APP_DATA)
+            saved = (m.LAUNCHER, m.APP_DATA, m.TEXT_SIZE_FILE)
             try:
                 m.APP_DATA = Path(d)
                 m.LAUNCHER = Path(d) / "launch.sh"
+                m.TEXT_SIZE_FILE = Path(d) / "studio-text-size"
+                if size:
+                    m.set_text_size(size)
                 bindir = Path(d) / "bin"
                 bindir.mkdir()
                 fakes = {"xrdb": f"echo 'Xft.dpi:\t{xft_dpi}'" if xft_dpi else "true",
@@ -375,13 +378,27 @@ class LauncherRefreshTests(unittest.TestCase):
                                      capture_output=True, text=True, check=True)
                 return out.stdout.strip()
             finally:
-                m.LAUNCHER, m.APP_DATA = saved
+                m.LAUNCHER, m.APP_DATA, m.TEXT_SIZE_FILE = saved
 
-    def test_fractional_scale_shrinks_text_in_vm(self):
-        self.assertEqual(self._dpi_scale(16384, 144), "0.6667")
+    def test_fractional_scale_auto_is_medium(self):
+        self.assertEqual(self._dpi_scale(16384, 144), "0.7333")     # 96/144 x 1.1
+        self.assertEqual(self._dpi_scale(4096, 120), "0.8800")      # no VM too
 
-    def test_fractional_scale_without_vm(self):
-        self.assertEqual(self._dpi_scale(4096, 120), "0.8000")
+    def test_text_size_choices(self):
+        self.assertEqual(self._dpi_scale(16384, 144, size="compact"), "0.6667")
+        self.assertEqual(self._dpi_scale(16384, 144, size="large"), "0.8000")
+        self.assertEqual(self._dpi_scale(16384, 96, size="large"), "1.2000")
+        self.assertEqual(self._dpi_scale(16384, 96, size="compact"), "")
+
+    def test_unknown_text_size_rejected(self):
+        with self.assertRaises(m.ToolError):
+            m.set_text_size("huge")
+
+    def test_launcher_uses_native_device_panels(self):
+        cmd = m.launch_command(LauncherTests._emu(self, 16384), Path("/x/AppRun"), None)
+        for k in ("STUDIO_CONTROL_PANEL_WX_VERSION", "STUDIO_AMS_CONTROL_WX_VERSION",
+                  "STUDIO_FILAMENT_LOAD_WX_VERSION"):
+            self.assertIn(f"{k}=1", cmd)
 
     def test_whole_number_scale_left_alone(self):
         for dpi in (96, 192, None):

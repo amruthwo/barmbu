@@ -97,26 +97,19 @@ SYSTEM_FEX_OVERLAY_DIR = Path("/usr/share/fex-emu/overlays")
 #  * WEBKIT_DISABLE_DMABUF_RENDERER: avoids blank web pages on virtual GPUs
 #  * GTK_IM_MODULE: GTK otherwise picks the XIM input method inside the VM,
 #    which makes the window (worst: the Device tab camera view) flicker
+#  * STUDIO_*_WX_VERSION: since 02.09.02 the Device tab's Control, AMS and
+#    Load/Unload panels are embedded web pages by default.  Under emulation
+#    they load slowly and the Control panel goes blank after switching tabs
+#    and never comes back; these switch Studio to its native versions.
 STUDIO_ENV = {"GDK_BACKEND": "x11", "WEBKIT_DISABLE_DMABUF_RENDERER": "1",
-              "GTK_IM_MODULE": "gtk-im-context-simple"}
+              "GTK_IM_MODULE": "gtk-im-context-simple",
+              "STUDIO_CONTROL_PANEL_WX_VERSION": "1",
+              "STUDIO_AMS_CONTROL_WX_VERSION": "1",
+              "STUDIO_FILAMENT_LOAD_WX_VERSION": "1"}
 
 # Bump when STUDIO_ENV or the launch command changes: existing launchers
 # (written at set-up time) are then rewritten automatically.
-LAUNCHER_FORMAT = 3
-
-# Fractional desktop scaling (e.g. KDE at 150% tells X11 apps Xft.dpi=144):
-# GTK sizes Studio's text for that DPI but Studio lays out its panels at a
-# whole-number scale (1x), so labels overflow and parts of the Device tab's
-# Control panel are not drawn.  The launcher shrinks text back to match the
-# layout (GDK_DPI_SCALE = 96 / dpi) every time it starts, so it follows the
-# current display settings.  A GDK_DPI_SCALE already set by the user wins.
-DPI_FIX = r'''if [ -z "${GDK_DPI_SCALE:-}" ] && command -v xrdb >/dev/null 2>&1; then
-    dpi=$(xrdb -query 2>/dev/null | awk '/^Xft\.dpi:/ {print int($2); exit}')
-    if [ -n "$dpi" ] && [ "$dpi" -gt 96 ] && [ "$dpi" -lt 192 ]; then
-        export GDK_DPI_SCALE=$(awk -v d="$dpi" 'BEGIN {printf "%.4f", 96 / d}')
-    fi
-fi
-'''
+LAUNCHER_FORMAT = 4
 
 # (bundle, cert dir) per distro family.  The AppImage is built on Ubuntu and
 # looks in Ubuntu's place; other root filesystems keep them elsewhere.
@@ -292,6 +285,52 @@ OVERLAY_IMAGE = APP_DATA / "x86-libs.erofs"
 LAUNCHER = APP_DATA / "launch-bambu-studio.sh"
 DESKTOP_FILE = home() / ".local/share/applications/bambu-studio-arm64.desktop"
 STATE_FILE = APP_DATA / "state.json"
+
+# Studio's text size.  With fractional desktop scaling (e.g. KDE at 150%
+# tells X11 apps Xft.dpi=144) GTK sizes Studio's text for that DPI while
+# Studio lays out its panels at a whole-number scale (1x), so labels overflow.
+# The launcher computes GDK_DPI_SCALE at every start, so it follows the
+# current display:  (96 / dpi, the exact fit to the layout) x the user's
+# choice.  Tested on a 150% screen: text fits up to about 1.2x the exact fit.
+# "auto" = medium on fractional scaling, untouched otherwise.  A
+# GDK_DPI_SCALE set by the user wins over all of this.
+TEXT_SIZES = {"auto": None, "compact": 1.0, "medium": 1.1, "large": 1.2}
+DEFAULT_TEXT_SIZE = "auto"
+TEXT_SIZE_FILE = APP_DATA / "studio-text-size"
+
+
+def dpi_fix_script() -> str:
+    """Shell snippet that exports GDK_DPI_SCALE (see TEXT_SIZES)."""
+    import shlex
+    cases = " ".join(f"{k}) k={v} ;;" for k, v in TEXT_SIZES.items() if v)
+    return f'''if [ -z "${{GDK_DPI_SCALE:-}}" ]; then
+    dpi=$(xrdb -query 2>/dev/null | awk '/^Xft\\.dpi:/ {{print int($2); exit}}')
+    case "$dpi" in ''|*[!0-9]*) dpi=96 ;; esac
+    k=auto
+    case "$(cat {shlex.quote(str(TEXT_SIZE_FILE))} 2>/dev/null)" in {cases} esac
+    GDK_DPI_SCALE=$(awk -v d="$dpi" -v k="$k" 'BEGIN {{
+        frac = (d > 96 && d < 192); f = frac ? 96 / d : 1
+        if (k == "auto") k = frac ? {TEXT_SIZES["medium"]} : 1
+        if (f * k != 1) printf "%.4f", f * k }}')
+    [ -n "$GDK_DPI_SCALE" ] && export GDK_DPI_SCALE
+fi
+'''
+
+
+def get_text_size() -> str:
+    try:
+        v = TEXT_SIZE_FILE.read_text().strip()
+    except OSError:
+        return DEFAULT_TEXT_SIZE
+    return v if v in TEXT_SIZES else DEFAULT_TEXT_SIZE
+
+
+def set_text_size(size: str) -> None:
+    if size not in TEXT_SIZES:
+        raise ToolError(f"Unknown text size {size!r} (choose: {', '.join(TEXT_SIZES)})")
+    APP_DATA.mkdir(parents=True, exist_ok=True)
+    TEXT_SIZE_FILE.write_text(size + "\n")
+
 X86_CONFIG_DIR = home() / ".config/BambuStudio"
 X86_PLUGIN_DIR = X86_CONFIG_DIR / "plugins"
 FLATPAK_CONFIG_DIR = home() / ".var/app" / FLATPAK_APP_ID / "config/BambuStudio"
@@ -602,7 +641,7 @@ def resolve_plugin_resources(studio_version: Optional[str],
     host = BAMBU_API_HOSTS.get(region, BAMBU_API_HOSTS[DEFAULT_REGION])
     qver = plugin_query_version(studio_version)
     url = f"{host}{RESOURCE_PATH}?slicer/plugins/cloud={qver}"
-    info(f"Asking Bambu for the Linux plugin that matches Studio {qver}")
+    info(f"Asking Bambu for the newest Linux plugin for Studio {qver[:-3]}.x")
     raw = http_get(url, headers={"X-BBL-OS-Type": "linux",
                                  "X-BBL-Agent-OS-Type": "linux",
                                  "Accept": "application/json"})
@@ -888,8 +927,11 @@ def acquire_plugin(args, studio_version: Optional[str], workdir: Path) -> list[P
         warn(f"No x86_64 plugin files in {args.local_dir}")
     if args.source in ("auto", "download") and not args.offline:
         try:
-            pkg = download_plugin_package(
-                resolve_plugin_resources(studio_version, args.region), workdir)
+            resources = resolve_plugin_resources(studio_version, args.region)
+            # The real plugin version (e.g. 02.09.02.50), not the lookup key.
+            args.plugin_version = next(
+                (str(r["version"]) for r in resources if r.get("version")), None)
+            pkg = download_plugin_package(resources, workdir)
             sos = extract_sos_from_package(pkg, workdir / "unpacked")
             if sos:
                 ok(f"Got {len(sos)} plugin file(s) from Bambu")
@@ -944,7 +986,7 @@ def write_launcher(cmd: list[str]) -> Path:
         "#!/usr/bin/env bash\n"
         f"# Starts the x86_64 Bambu Studio under emulation (barmbu {__version__}).\n"
         f"# launcher-format {LAUNCHER_FORMAT}\n"
-        f"{DPI_FIX}"
+        f"{dpi_fix_script()}"
         f"exec {' '.join(words)} \"$@\"\n")
     os.chmod(LAUNCHER, 0o755)
     return LAUNCHER
@@ -1187,7 +1229,8 @@ def _finish_arm64(args, state: dict, emu: "Emulator", img: Path, total: int) -> 
                         "have the plugin files, pass --local-dir DIR")
     state["installed"] = [str(p) for p in install_sos(sos, X86_PLUGIN_DIR)]
     shutil.rmtree(CACHE_DIR / "plugin", ignore_errors=True)
-    state["plugin_version"] = plugin_query_version(version)
+    state["plugin_version"] = (getattr(args, "plugin_version", None)
+                               or plugin_query_version(version))
 
     step(6, total, "Creating the app-menu shortcut")
     env = STUDIO_ENV | ca_env(rootfs)
@@ -1226,6 +1269,15 @@ def cmd_install(args) -> int:
     save_state(state)
     ok("All set. Open 'Bambu Studio (x86, with network plugin)' from your app menu."
        if is_arm64() else "All set. Start Bambu Studio as usual.")
+    return 0
+
+
+def cmd_text_size(args) -> int:
+    if args.size:
+        set_text_size(args.size)
+        ok(f"Studio text size: {args.size} (takes effect next time Studio opens)")
+    else:
+        print(get_text_size())
     return 0
 
 
@@ -1393,6 +1445,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--rebuild-libs", action="store_true",
                     help="rebuild the x86 library add-on")
     sp.set_defaults(func=cmd_install)
+
+    sp = sub.add_parser("text-size",
+                        help="show or set the emulated Studio's text size")
+    sp.add_argument("size", nargs="?", choices=list(TEXT_SIZES))
+    sp.set_defaults(func=cmd_text_size)
 
     sp = sub.add_parser("check-update",
                         help="check GitHub for a newer version of this tool")

@@ -111,6 +111,25 @@ class Window(Adw.ApplicationWindow):
             group.add(r)
         box.append(group)
 
+        # --- appearance (emulated Studio only) ----------------------------- #
+        self.look_group = Adw.PreferencesGroup(
+            title="Appearance",
+            description="Applies the next time Bambu Studio opens.",
+            visible=False)
+        self.text_size_keys = list(core.TEXT_SIZES)        # auto, compact, ...
+        labels = {"auto": "Automatic", "compact": "Compact",
+                  "medium": "Medium", "large": "Large"}
+        self.text_size_row = Adw.ComboRow(
+            title="Text size in Bambu Studio",
+            subtitle="Larger sizes may crop some labels, depending on your "
+                     "display scaling",
+            model=Gtk.StringList.new([labels[k] for k in self.text_size_keys]))
+        self.text_size_row.set_selected(
+            self.text_size_keys.index(core.get_text_size()))
+        self.text_size_row.connect("notify::selected", self.on_text_size)
+        self.look_group.add(self.text_size_row)
+        box.append(self.look_group)
+
         # --- progress ----------------------------------------------------- #
         self.progress = Gtk.ProgressBar(show_text=True, visible=False)
         self.progress.set_ellipsize(Pango.EllipsizeMode.END)
@@ -285,11 +304,13 @@ class Window(Adw.ApplicationWindow):
 
         p = st["plugin"]
         if "libbambu_networking.so" in p["files"]:
-            ver = f" (for Studio {p['version']})" if p.get("version") else ""
+            ver = f" (version {p['version']})" if p.get("version") else ""
             self.row_plugin.show("ok", f"Installed{ver}.")
         else:
             self.row_plugin.show("todo", "Will be downloaded from Bambu Lab's "
                                  "server, the same file Bambu Studio fetches.")
+
+        self.look_group.set_visible(arm and st["ready"])
 
         # Headline + buttons
         if st["ready"]:
@@ -410,6 +431,18 @@ class Window(Adw.ApplicationWindow):
             return
         self.run_job(["install", "--download-studio"], "Setting up…",
                      "All set! Bambu Studio is ready.")
+
+    def on_text_size(self, row, _pspec) -> None:
+        size = self.text_size_keys[row.get_selected()]
+        if size == core.get_text_size():
+            return
+        try:
+            core.set_text_size(size)
+        except (OSError, core.ToolError) as exc:
+            self.toasts.add_toast(Adw.Toast(title=f"Couldn't save: {exc}"))
+            return
+        self.toasts.add_toast(Adw.Toast(
+            title="Saved. Reopen Bambu Studio to see the new text size."))
 
     def on_update(self, _btn) -> None:
         self.run_job(["install", "--update"], "Checking for updates…",
