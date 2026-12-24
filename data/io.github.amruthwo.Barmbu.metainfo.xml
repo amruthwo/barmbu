@@ -28,6 +28,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.3" date="2026-12-24">
+      <description><p>The Device tab's Control, AMS and Load/Unload panels now load instantly and the Control panel no longer disappears after switching tabs. New "Text size in Bambu Studio" setting (Automatic, Compact, Medium, Large). The plugin's real version is shown.</p></description>
+    </release>
     <release version="0.2.2" date="2026-12-24">
       <description><p>Fixes text that was too big and cut off (and parts of the Device tab that went blank) with fractional display scaling. Fixes Studio updates picking the wrong download after Bambu renamed their files, and a failed update no longer removes the working Studio.</p></description>
     </release>
